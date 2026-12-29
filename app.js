@@ -269,7 +269,7 @@ function publicMediaUrl(path){
   return `${SUPABASE_URL}/storage/v1/object/public/${MEDIA_BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}`;
 }
 function storageHeaders(contentType){
-  return {'apikey':SUPABASE_ANON_KEY,'Authorization':'Bearer '+accessToken(),'Content-Type':contentType,'x-upsert':'false'};
+  return {'apikey':SUPABASE_ANON_KEY,'Authorization':'Bearer '+accessToken(),'Content-Type':contentType,'x-upsert':'false','cache-control':'max-age=31536000'};
 }
 async function compressImageToBlob(file){
   if(!file.type.startsWith('image/')) return file;
@@ -302,7 +302,7 @@ async function uploadMediaBlob(blob, folder='uploads'){
   if(!r.ok){
     if(/Bucket not found|not found/i.test(text)) throw new Error('Supabase Storage 尚未設定，請執行 SUPABASE_SETUP.sql');
     if(/row-level security|permission denied|Unauthorized/i.test(text)) throw new Error('Supabase Storage 上傳權限尚未設定');
-    throw new Error(text||`圖片上傳失敗 HTTP ${r.status}`);
+    throw Object.assign(new Error(text||`圖片上傳失敗 HTTP ${r.status}`),{status:r.status});
   }
   return publicMediaUrl(path);
 }
@@ -311,7 +311,19 @@ async function uploadMediaFile(file, folder){
   window._upPending=(window._upPending||0)+1;window._upDone=window._upDone||0;
   const show=()=>{const bt=window._upBatch;const t=bt?`第 ${bt.i+1}／${bt.total} 張`:`完成 ${window._upDone}／${window._upDone+window._upPending}`;if(typeof showUploadProgress==='function')showUploadProgress(`📷 照片上傳中（${t}），請先不要關掉`);};
   show();
-  try{ return await uploadMediaBlob(await compressImageToBlob(file),folder); }
+  try{
+    const blob=await compressImageToBlob(file);
+    try{ return await uploadMediaBlob(blob,folder); }
+    catch(err){
+      /* ng28：雲端暫停（免費額度用完 HTTP 402）、離線、網路斷掉時，照片不再直接失敗消失：
+         先存在這支手機（local-media），雲端恢復後開網站會自動搬上去（migrateLegacyMediaToCloud）。
+         權限、格式等設定問題照舊報錯。 */
+      if(!CLOUD_CONFIGURED||!mediaFallbackOk(err))throw err;
+      const url=await saveLocalMedia(blob);
+      if(typeof showToast==='function'){const now=Date.now();if(now-(window._localPhotoToastAt||0)>20000){window._localPhotoToastAt=now;showToast(overQuota(err)?'雲端暫停中：照片先存在這支手機，雲端恢復後會自動上傳 📱':'網路不穩：照片先存在這支手機，之後會自動上傳 📱');}}
+      return url;
+    }
+  }
   finally{ window._upPending--;window._upDone++; if(window._upPending<=0){window._upPending=0;window._upDone=0;if(typeof hideUploadProgress==='function')hideUploadProgress();} else show(); }
 }
 async function uploadLegacyDataUrl(dataUrl, folder){
@@ -327,6 +339,7 @@ async function uploadLegacyDataUrl(dataUrl, folder){
   }
   return uploadMediaBlob(blob,folder);
 }
+function mediaFallbackOk(err){const m=String(err&&err.message||err||'');const st=err&&err.status;return overQuota(err)||overQuota(m)||st===429||st>=500||!navigator.onLine||/目前離線|Failed to fetch|NetworkError|Load failed|逾時|timeout|HTTP 5\d\d|HTTP 429/i.test(m);}
 function isLegacyDataUrl(v){ return typeof v==='string' && (/^data:image\//i.test(v) || (CLOUD_CONFIGURED && /(^|\/)local-media\//.test(v))); }
 /* 單機預覽模式的照片：存進瀏覽器的 Cache Storage（容量比 localStorage 大很多），
    由 Service Worker 以 local-media/<id> 網址提供。接上 Supabase 後會自動搬到雲端。 */
@@ -353,7 +366,7 @@ async function migrateMediaTree(value, folder='legacy', progress=null){
       return url;
     }catch(e){
       console.warn('舊照片搬到雲端失敗，先保留原本的資料',e);
-      if(progress){ progress.failed=(progress.failed||0)+1; progress.lastError=e; }
+      if(progress){ if(e&&e.missingLocal) progress.missing=(progress.missing||0)+1; else { progress.failed=(progress.failed||0)+1; progress.lastError=e; } } /* 原檔在別台裝置的不算失敗 */
       return value;
     }
   }
@@ -513,7 +526,7 @@ function reportUploadError(err){
   }
   alert('⚠️ '+msg+'\n'+String((err&&err.message)||err||''));
 }
-function overQuota(m){return /exceed_\w*quota|service for this project is restricted|HTTP 402/i.test(String(m&&m.message||m||''));}
+function overQuota(m){if(m&&m.status===402)return true;return /Payment Required|exceed_\w*quota|service for this project is restricted|HTTP 402/i.test(String(m&&m.message||m||''));}
 function friendlySyncError(e){
   let msg=String(e&&e.message||e||'未知錯誤');
   if(overQuota(msg))return '雲端免費額度用完，暫停中';
@@ -538,8 +551,15 @@ function friendlySyncError(e){
 }
 async function restGetRows(){
   await ensureAuthToken();
-  const r=await fetch(`${SUPABASE_URL}/rest/v1/nagano_sync?select=key,value,updated_at`,{headers:syncHeaders(),cache:'no-store'});
-  const text=await r.text(); if(!r.ok) throw new Error(text||`HTTP ${r.status}`); return text?JSON.parse(text):[];
+  /* ng28 省流量：開網站時先只問各類的更新時間；和這台上次同步時一模一樣的（時間相同、本機留有當時的雲端內容），
+     直接用本機留存的那份，不再整包重新下載；只有變過的才下載內容 */
+  const get=async q=>{const r=await fetch(`${SUPABASE_URL}/rest/v1/nagano_sync?${q}`,{headers:syncHeaders(),cache:'no-store'});const t=await r.text();if(!r.ok)throw Object.assign(new Error(t||`HTTP ${r.status}`),{status:r.status});return t?JSON.parse(t):[];};
+  const heads=await get('select=key,updated_at');
+  const meta=getSyncMeta(),base=getSyncBase(),same=(a,b)=>!!a&&!!b&&Date.parse(a)===Date.parse(b);
+  const out=[],need=[];
+  heads.forEach(h=>{if(same(h.updated_at,meta[h.key])&&Object.prototype.hasOwnProperty.call(base,h.key))out.push({key:h.key,value:JSON.stringify(base[h.key]),updated_at:h.updated_at});else need.push(h.key);});
+  for(let i=0;i<need.length;i+=20){const part=need.slice(i,i+20);(await get(`select=key,value,updated_at&key=in.(${part.map(k=>encodeURIComponent(`"${k}"`)).join(',')})`)).forEach(r=>out.push(r));}
+  return out;
 }
 /* 省流量：平常只問「哪幾類有更新」，有變動的才下載內容 */
 async function restGetChanged(){
@@ -551,6 +571,14 @@ async function restGetChanged(){
 }
 async function restGetRow(key){
   await ensureAuthToken();
+  /* ng28 省流量：送出修改前先只問更新時間；雲端沒被別人改過就用本機留存的那份合併，不再下載整包 */
+  try{const meta=getSyncMeta(),base=getSyncBase();
+    if(meta[key]&&Object.prototype.hasOwnProperty.call(base,key)){
+      const r0=await fetch(`${SUPABASE_URL}/rest/v1/nagano_sync?key=eq.${encodeURIComponent(key)}&select=key,updated_at`,{headers:syncHeaders(),cache:'no-store'});
+      const t0=await r0.text();if(!r0.ok)throw Object.assign(new Error(t0||`HTTP ${r0.status}`),{status:r0.status});
+      const h=(t0?JSON.parse(t0):[])[0];if(!h)return null;
+      if(Date.parse(h.updated_at)===Date.parse(meta[key]))return {key,value:JSON.stringify(base[key]),updated_at:h.updated_at};
+    }}catch(e){if(e&&e.status)throw e;}
   const r=await fetch(`${SUPABASE_URL}/rest/v1/nagano_sync?key=eq.${encodeURIComponent(key)}&select=key,value,updated_at`,{headers:syncHeaders(),cache:'no-store'});
   const text=await r.text(); if(!r.ok) throw new Error(text||`HTTP ${r.status}`);
   const rows=text?JSON.parse(text):[]; return rows[0]||null;
@@ -622,7 +650,8 @@ async function reconcileInitialCloudData(){
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&cloudSync.ready)pollCloudChanges();});
 async function pollCloudChanges(){
   if(!navigator.onLine||cloudSync.applyingRemote||document.hidden)return; /* 畫面沒開著就不查 */
-  try{const rows=await restGetChanged();rows.forEach(r=>applyRemoteRow(r));cloudSync.lastError=null;cloudSync.lastOk=Date.now();updateSyncStatus();}
+  try{const rows=await restGetChanged();rows.forEach(r=>applyRemoteRow(r));cloudSync.lastError=null;cloudSync.lastOk=Date.now();updateSyncStatus();
+    if(Date.now()-(window._lmSweepAt||0)>300000){window._lmSweepAt=Date.now();migrateLocalMediaEverywhere().catch(()=>{});}}
   catch(e){cloudSync.lastError=e;updateSyncStatus(e);}
 }
 
@@ -2491,10 +2520,43 @@ async function migrateLegacyMediaToCloud(){
   if(changed){
     renderDayContent();renderShopList();renderRulesList();renderDocsList();
   }
-  if(progress.failed&&typeof showToast==='function')showToast(`有 ${progress.failed} 張舊照片暫時無法搬到雲端（${friendlySyncError(progress.lastError)}），已先保留，不會刪除。`);
+  /* ng28：真的上傳失敗（網路問題）才提醒，而且一天最多一次；照片都保留不刪 */
+  if(progress.failed&&typeof showToast==='function'){
+    let last=0;try{last=+localStorage.getItem('shinshu_mig_toast_at')||0;}catch(e){}
+    if(Date.now()-last>86400000){try{localStorage.setItem('shinshu_mig_toast_at',String(Date.now()));}catch(e){}showToast(`有 ${progress.failed} 張舊照片這次沒搬到雲端，已保留不刪，下次有網路會再試。`);}
+  }
   return progress.done>0;
 }
 
+/* ng28：雲端暫停時先存在手機的照片（local-media/…），雲端恢復後全部補上傳。
+   掃所有同步資料（包含評論裡的 [[圖:…]]、驚喜、留言板、小景點），只替換網址，不刪任何東西；
+   這台找不到原檔就原樣保留，下次再試。 */
+async function migrateLocalMediaEverywhere(){
+  if(!CLOUD_CONFIGURED||!cloudSync.ready||!navigator.onLine||!('caches' in window)||window._lmSweeping)return 0;
+  const RE=/local-media\/[A-Za-z0-9._-]+/g;
+  const keys=SYNC_KEYS.filter(k=>{const v=localStorage.getItem(k);return v&&v.includes('local-media/');});
+  if(!keys.length)return 0;
+  window._lmSweeping=true;let moved=0;
+  try{
+    const cache=await caches.open(LOCAL_MEDIA_CACHE);
+    let done={};try{done=JSON.parse(localStorage.getItem('shinshu_localmedia_done')||'{}')||{};}catch(e){}
+    for(const key of keys){
+      const paths=[...new Set((localStorage.getItem(key)||'').match(RE)||[])];
+      for(const path of paths){
+        if(done[path])continue;
+        try{const res=await cache.match(new URL(path,location.href).href);if(!res)continue;const blob=await res.blob();if(!blob.size)continue;
+          done[path]=await uploadMediaBlob(blob,'legacy/local-sweep');try{localStorage.setItem('shinshu_localmedia_done',JSON.stringify(done));}catch(e){}}
+        catch(e){console.warn('手機上的照片補上傳失敗，先保留',path,e);if(overQuota(e)||!navigator.onLine)return moved;}
+      }
+      const raw=localStorage.getItem(key)||'';let out=raw;
+      for(const [path,url] of Object.entries(done)){if(out.includes(path))out=out.split(path).join(url);}
+      if(out!==raw){let obj;try{obj=JSON.parse(out);}catch(e){continue;}
+        replaceLocalJson(key,obj);applyStoreUpdate(key,out);scheduleCloudPush(key,obj);moved++;}
+    }
+  }finally{window._lmSweeping=false;}
+  if(moved&&typeof showToast==='function')showToast('手機上先存的照片已經補傳到雲端 ☁️');
+  return moved;
+}
 async function startFamilyCloud(){
   if(!CLOUD_CONFIGURED)return;
   if(cloudSync.ready||cloudSync.starting)return;
@@ -2503,7 +2565,9 @@ async function startFamilyCloud(){
     updateSyncStatus(null,'connecting');
     await migrateLegacyMediaToCloud();
     await initCloudSync();
-  }catch(err){console.error('圖片搬移／同步啟動失敗',err);updateSyncStatus(err);}
+  }catch(err){console.error('圖片搬移／同步啟動失敗',err);updateSyncStatus(err);
+    /* ng28：雲端暫停或網路問題時，每 10 分鐘自動再接一次；接上後先存手機的變更與照片會自動補上去 */
+    if(mediaFallbackOk(err)){clearTimeout(cloudSync.restartTimer);cloudSync.restartTimer=setTimeout(()=>{if(!cloudSync.ready)startFamilyCloud();},600000);}}
   finally{cloudSync.starting=false;}
 }
 
@@ -3083,7 +3147,7 @@ const TENKI_LINKS={
 /* =====================================================================
    v48：收藏／預約狀態／提醒、自駕即時路況、版本與同步比對
    ===================================================================== */
-const APP_VERSION='ng27-2026-12-25';
+const APP_VERSION='ng28-2026-12-29';
 
 /* ---------- 收藏 ★／預約狀態／提醒 ---------- */
 let marksStore=(()=>{try{const v=JSON.parse(localStorage.getItem('shinshu_marks'));return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch(e){return {};}})();
@@ -3235,7 +3299,7 @@ async function renderDeviceStatus(){
 async function forceRefreshApp(){
   if(!confirm('會清除這台裝置的網站快取並重新載入，取得最新版本。你的行程資料、照片與登入狀態不會被刪除。要繼續嗎？'))return;
   try{if(navigator.serviceWorker){const reg=await navigator.serviceWorker.getRegistration();if(reg)await reg.unregister();}}catch(e){}
-  try{if(window.caches){const keys=await caches.keys();await Promise.all(keys.filter(k=>k.startsWith('nagano-')&&!k.endsWith('-local-media')).map(k=>caches.delete(k)));}}catch(e){}
+  try{if(window.caches){const keys=await caches.keys();await Promise.all(keys.filter(k=>k.startsWith('nagano-')&&!k.endsWith('-local-media')&&k!=='nagano-images-persist').map(k=>caches.delete(k)));}}catch(e){}
   location.reload();
 }
 async function syncNowManual(){

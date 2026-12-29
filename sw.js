@@ -1,5 +1,5 @@
 /* 長野春旅行程：App Shell、圖片與已瀏覽內容離線快取 */
-const CACHE_VERSION='nagano-trip-ng27';
+const CACHE_VERSION='nagano-trip-ng28';
 const SHELL_CACHE=`nagano-shell-${CACHE_VERSION}`;
 const RUNTIME_CACHE=`nagano-runtime-${CACHE_VERSION}`;
 /* 圖片快取獨立於版本：更新網站不會清掉已下載的圖片，也不必重新下載 */
@@ -98,7 +98,7 @@ self.addEventListener('fetch',event=>{
     /* 圖片：有快取就用快取（含「下載離線圖片」存下的），沒有才連網並順便存起來 */
     event.respondWith(caches.open(IMAGE_CACHE).then(async cache=>{
       const cached=await cache.match(req.url)||await cache.match(req);if(cached)return cached;
-      try{const res=await fetch(req);if(res.ok||res.type==='opaque')await cache.put(req,res.clone());return res;}catch(e){return imageFallback();}
+      try{const res=await fetch(req);if(res.ok||res.type==='opaque')await cache.put(req,res.clone()).catch(()=>{});return res;}catch(e){return imageFallback();}
     }));
     return;
   }

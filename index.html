@@ -30,9 +30,9 @@ window.addEventListener('load',function(){setTimeout(function(){if(window.__appR
 <meta property="og:description" content="沿著山路與湖光，住進十二天的初夏。">
 <meta property="og:type" content="website">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@300;400;700&family=Caveat:wght@500;700&family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@300;400;700&family=Caveat:wght@500;700&family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="preload" href="fonts/ChenYuluoyan-Thin-sub.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=ng27">
+<link rel="stylesheet" href="style.css?v=ng29">
 <link rel="stylesheet" href="splash.css?v=ng27">
 </head>
 <body class="family-locked">
@@ -40,11 +40,11 @@ window.addEventListener('load',function(){setTimeout(function(){if(window.__appR
   <button class="splash__skip" type="button">略過</button>
   <div class="splash__stage">
     <div class="splash__sun"></div>
-    <img class="splash__bird splash__deer--travel" src="images/splash-serow-welcome.webp" alt="小羚羊輕快奔跑">
+    <img class="splash__bird splash__deer--travel" loading="lazy" src="images/splash-serow-welcome.webp" alt="小羚羊輕快奔跑">
     <div class="splash__map-wrap">
-      <img class="splash__bird splash__deer--map" src="images/splash-serow-point.webp" alt="小羚羊回頭等你">
+      <img class="splash__bird splash__deer--map" loading="lazy" src="images/splash-serow-point.webp" alt="小羚羊回頭等你">
     </div>
-    <img class="splash__bird splash__deer--wakeup" src="images/splash-serow-camera.webp" alt="小羚羊微笑">
+    <img class="splash__bird splash__deer--wakeup" loading="lazy" src="images/splash-serow-camera.webp" alt="小羚羊微笑">
     <i class="flake flake--1"></i><i class="flake flake--2"></i><i class="flake flake--3"></i><i class="flake flake--4"></i><i class="flake flake--5"></i>
     <div class="splash__title"><strong>雲停下的地方</strong><span>沿著山路與湖光，住進十二天的初夏</span></div>
   </div>
@@ -341,7 +341,8 @@ window.addEventListener('load',function(){setTimeout(function(){if(window.__appR
 
 <script src="config.js?v=ng27"></script>
 <script src="storage.js?v=ng27"></script>
-<script src="app.js?v=ng28"></script>
+<script src="daymap.js?v=ng29"></script>
+<script src="app.js?v=ng29"></script>
 
 
 

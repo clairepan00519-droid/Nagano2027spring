@@ -1541,6 +1541,7 @@ function transportPlanHTML(dayIdx){
 }
 
 function setActiveDay(i) {
+  document.getElementById('dayContent').style.minHeight='';
   if(typeof closeSpotDetail==='function')closeSpotDetail();
   if(typeof i==='number'&&days[i]&&!inPlan(i)){const hit=planDays().find(j=>days[j].date===days[i].date);if(hit!=null)i=hit;}
   activeDay = i;
@@ -1950,7 +1951,7 @@ function renderDayContent(){
   restoreOpenSpotCards();
   /* 背景同步重繪時維持目前閱讀位置，避免畫面突然跳到其他地方。 */
   if(Math.abs(window.scrollY-previousScrollY)>2){
-    requestAnimationFrame(()=>window.scrollTo({top:previousScrollY, behavior:'auto'}));
+    window.scrollTo({top:previousScrollY,behavior:'instant'});
   }
 }
 
@@ -3200,7 +3201,7 @@ const TENKI_LINKS={
 /* =====================================================================
    v48：收藏／預約狀態／提醒、自駕即時路況、版本與同步比對
    ===================================================================== */
-const APP_VERSION='ng29-2026-12-30';
+const APP_VERSION='ng30-2026-12-30';
 
 /* ---------- 收藏 ★／預約狀態／提醒 ---------- */
 let marksStore=(()=>{try{const v=JSON.parse(localStorage.getItem('shinshu_marks'));return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch(e){return {};}})();
@@ -3634,12 +3635,18 @@ function renderDayTools(){
   const isOn=t=>t==='itinerary'?(numeric&&(cur==='main'||cur==='more')):(t==='eat'&&!numeric)?true:cur===t;
   el.innerHTML=tools.map(([t,l])=>`<button type="button" class="day-tool t-${t}${isOn(t)?' active':''}" data-type="${t}" aria-pressed="${isOn(t)}" onclick="goDayTool('${t}')">${l}</button>`).join('');
 }
+/* 換分頁籤時畫面留在原地：籤條的位置不動，只換下面的內容 */
 function goDayTool(t){
-  setTab('itinerary');
-  if(typeof activeDay!=='number'){activeDay=lastNumericDay;renderDayChips();renderDayContent();}
-  if(t==='itinerary'){switchSubTab(activeDay,'main');const h=document.getElementById('dayScroll');if(h)h.scrollIntoView({behavior:'smooth',block:'start'});return;}
+  const top=()=>document.getElementById('dayTools')?.getBoundingClientRect().top;
+  const here=document.getElementById('view-itinerary').classList.contains('active')&&typeof activeDay==='number',at=here?top():null;
+  if(!here){setTab('itinerary');if(typeof activeDay!=='number'){activeDay=lastNumericDay;renderDayChips();renderDayContent();}}
+  /* 新內容比較短時頁面會縮短，先撐住高度才不會被往上拉 */
+  const box=document.getElementById('dayContent');
+  if(here)box.style.minHeight=Math.ceil(innerHeight-box.getBoundingClientRect().top)+'px';
   const cur=activeSubTabStore[activeDay]||'main';
-  switchSubTab(activeDay,cur===t?'main':t);
+  switchSubTab(activeDay,t==='itinerary'||cur===t?'main':t);
+  if(at==null){document.getElementById('dayTools')?.scrollIntoView({behavior:'smooth',block:'start'});return;}
+  const now=top();if(now!=null&&Math.abs(now-at)>1)window.scrollTo({top:scrollY+now-at,behavior:'instant'});
 }
 function toggleDayTool(t){goDayTool(t);}
 
